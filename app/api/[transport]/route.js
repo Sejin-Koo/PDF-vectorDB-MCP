@@ -300,7 +300,7 @@ const handler = createMcpHandler(
           return (
             `${rank + 1}위 (관련도: ${r.relevance_score.toFixed(3)})\n` +
             `${source}\n` +
-            (payload.figure_id ? `그림: 이 결과는 책 속 도식을 글로 푼 것입니다. 원본 그림 번호 figure_id="${payload.figure_id}"\n` : "") +
+            (payload.figure_id ? `그림: 이 결과는 책 속 도식을 글로 푼 것입니다. 원본 그림 번호 figure_id="${payload.figure_id}" — get_book_figure로 받아 글 설명과 함께 보여 주세요(그 도구가 안 보이면 get_chunk_text가 그림 주소를 줍니다)\n` : "") +
             `내용: ${body}${tail}`
           );
         });
@@ -485,7 +485,9 @@ const handler = createMcpHandler(
             `■ ${payloadDocTitle(pl)} p.${pl.page_start}~${pl.page_end}` +
             ` (chunk_index ${pl.chunk_index}, 전체 ${full.length}자` +
             `${pl.content_type ? `, ${pl.content_type}` : ""}${pl.figure_id ? `, 원본 그림 figure_id="${pl.figure_id}"` : ""})`;
-          return `${head}\n\n${body}${cut}`;
+          // 연결 화면이 옛 도구 목록을 들고 있어 get_book_figure가 안 보여도 그림을 받을 수 있게 주소를 함께 준다
+          const fig = pl.figure_id ? `\n\n원본 그림 받기 주소(1시간, 사용자에게 보여 줄 때 셸 curl로 받아 화면에 전달 — 주소는 답변에 쓰지 않음): ${figureLink(collection, pl.figure_id)}` : "";
+          return `${head}\n\n${body}${cut}${fig}`;
         });
 
         const more =
