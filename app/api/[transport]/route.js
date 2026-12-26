@@ -1,5 +1,6 @@
 import { createMcpHandler } from "mcp-handler";
 import { z } from "zod";
+import { FIG_SUFFIX, getFigure, figureLink } from "../../../lib/figures.js";
 
 const QDRANT_URL = process.env.QDRANT_URL; // 예: https://xxxx.aws.cloud.qdrant.io:6333 (포트 없이 443도 가능)
 const QDRANT_API_KEY = process.env.QDRANT_API_KEY;
@@ -190,7 +191,8 @@ const handler = createMcpHandler(
       },
       async () => {
         const collections = await listCollections();
-        const lines = collections.map(
+        // 그림 보관용 컬렉션(…__figures)은 검색 대상이 아니므로 목록에서 뺀다
+        const lines = collections.filter((c) => !c.name.endsWith(FIG_SUFFIX)).map(
           (c) => `- ${c.name} (저장된 청크 수: ${c.points_count})`
         );
         return {
@@ -214,7 +216,8 @@ const handler = createMcpHandler(
           "책 제목, 페이지 범위, 발췌문을 반환합니다. 어떤 컬렉션이 있는지 모르면 " +
           "list_book_collections를 먼저 호출하세요. " +
           "발췌문은 기본 700자에서 잘리며, 표·목록·질의회신이 중간에서 잘려 보이면 " +
-          "max_chars=0으로 다시 호출해 청크 전문을 받으세요(같은 검색어로 재시도하는 것은 해결책이 아닙니다).",
+          "max_chars=0으로 다시 호출해 청크 전문을 받으세요(같은 검색어로 재시도하는 것은 해결책이 아닙니다). " +
+          "결과에 figure_id가 있으면 책 속 도식(흐름도·구조도)이 있다는 뜻이니, 그 내용을 답에 쓸 때 get_book_figure로 원본 그림을 받아 글 설명과 함께 보여 주세요.",
         inputSchema: {
           collection: z
             .string()
@@ -297,6 +300,7 @@ const handler = createMcpHandler(
           return (
             `${rank + 1}위 (관련도: ${r.relevance_score.toFixed(3)})\n` +
             `${source}\n` +
+            (payload.figure_id ? `그림: 이 결과는 책 속 도식을 글로 푼 것입니다. 원본 그림 번호 figure_id="${payload.figure_id}"\n` : "") +
             `내용: ${body}${tail}`
           );
         });
@@ -480,7 +484,7 @@ const handler = createMcpHandler(
           const head =
             `■ ${payloadDocTitle(pl)} p.${pl.page_start}~${pl.page_end}` +
             ` (chunk_index ${pl.chunk_index}, 전체 ${full.length}자` +
-            `${pl.content_type ? `, ${pl.content_type}` : ""})`;
+            `${pl.content_type ? `, ${pl.content_type}` : ""}${pl.figure_id ? `, 원본 그림 figure_id="${pl.figure_id}"` : ""})`;
           return `${head}\n\n${body}${cut}`;
         });
 
@@ -496,6 +500,38 @@ const handler = createMcpHandler(
               text: `청크 전문 조회 결과 ${Math.min(picked.length, cap)}건 (컬렉션: ${collection})\n\n${blocks.join(
                 "\n\n────────\n\n"
               )}${more}`,
+            },
+          ],
+        };
+      }
+    );
+
+    server.registerTool(
+      "get_book_figure",
+      {
+        title: "책 속 그림 보기",
+        description:
+          "search_book_library·get_chunk_text 결과에 나온 figure_id로 책 속 도식(흐름도·구조도·절차도)의 원본 그림을 받습니다. " +
+          "그림(PNG)과 함께 1시간 동안 열리는 받기 주소를 돌려줍니다. 사용자에게 그림을 보여 주려면 그 주소를 셸 curl로 받아 " +
+          "파일로 저장한 뒤 화면에 바로 보이게 전달하고, 바로 이어서 글로 설명하세요. 그림에는 책 이름과 쪽수를 함께 적습니다.",
+        inputSchema: {
+          collection: z.string().describe("검색에 쓴 컬렉션 이름 (예: krx_listing_disclosure)"),
+          figure_id: z.string().describe("검색 결과에 나온 figure_id 그대로"),
+        },
+      },
+      async ({ collection, figure_id }) => {
+        const f = await getFigure(collection, figure_id);
+        if (!f) {
+          return { isError: true, content: [{ type: "text", text: `figure_id '${figure_id}' 그림이 '${collection}'에 없습니다. search_book_library 결과에 나온 값을 그대로 넣으세요.` }] };
+        }
+        return {
+          content: [
+            { type: "image", data: f.png, mimeType: "image/png" },
+            {
+              type: "text",
+              text:
+                `${f.title}\n출처: ${f.book_title} p.${f.page}${f.note ? `\n주의: ${f.note}` : ""}\n` +
+                `받기 주소(1시간): ${figureLink(collection, figure_id)}`,
             },
           ],
         };
@@ -707,10 +743,10 @@ const GATE_MODE = (process.env.MCP_GATE_MODE || "observe").trim().toLowerCase();
 
 // 범위 제한 키 — 다른 서버가 이 서버의 특정 컬렉션만 읽도록 따로 발급한 키.
 //   MCP_SCOPED_KEYS : "<키>@<컬렉션>+<컬렉션>" 을 쉼표로 구분(예: 거래소 규정 서버의 별표 조회용 키는
-//                     krx_listing_disclosure 만). 이 키로는 tools/call 의 get_chunk_text·search_book_library 를
+//                     krx_listing_disclosure 만). 이 키로는 tools/call 의 get_chunk_text·search_book_library·get_book_figure 를
 //                     허용된 컬렉션에 대해서만 부를 수 있고, 그 밖의 요청은 403으로 거절한다.
 //   MCP_GATE_KEYS 에는 넣지 않는다(넣으면 전체 권한이 된다).
-const SCOPED_TOOLS = new Set(["get_chunk_text", "search_book_library"]);
+const SCOPED_TOOLS = new Set(["get_chunk_text", "search_book_library", "get_book_figure"]);
 const SCOPED_KEYS = new Map(
   (process.env.MCP_SCOPED_KEYS || "")
     .split(",")
