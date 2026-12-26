@@ -21,6 +21,13 @@ MCP(Model Context Protocol) 서버입니다.
 > 이해하지 못해, 그 조문이 색인에 없어도 비슷한 다른 조문을 반환합니다. 번호를 아는
 > 조회는 `get_rule_article`로 해야 부존재를 정확히 판정할 수 있습니다.
 
+## 해설서 새 판 자동 교체(`/api/ingest`, 2026-12-26)
+
+거래소 해설서(`krx_listing_disclosure`)의 새 판을 넣고 옛 판을 바꾸는 입구입니다. 비공개 저장소 `agent-relay-monitor`의 `book-update` 작업만
+부를 수 있습니다 — GitHub이 그 작업에 발급하는 신분증(OIDC)의 저장소·가지·워크플로를 확인하므로 등록할 키가 없습니다. 새 판을 대기 칸(`__next`)에
+모두 넣고, 옛 판을 보관 칸(`__prev`)에 복사한 뒤 바꾸며, 실패하면 옛 판으로 되돌립니다. 시험은 `node test/ingest.test.mjs`, 전체 순서는
+`agent-relay-monitor`의 `books/README.md`입니다.
+
 ## 배포 순서
 
 ### 1) GitHub 저장소에 push

@@ -1,6 +1,6 @@
 import { createMcpHandler } from "mcp-handler";
 import { z } from "zod";
-import { FIG_SUFFIX, getFigure, figureLink } from "../../../lib/figures.js";
+import { getFigure, figureLink } from "../../../lib/figures.js";
 
 const QDRANT_URL = process.env.QDRANT_URL; // 예: https://xxxx.aws.cloud.qdrant.io:6333 (포트 없이 443도 가능)
 const QDRANT_API_KEY = process.env.QDRANT_API_KEY;
@@ -191,8 +191,8 @@ const handler = createMcpHandler(
       },
       async () => {
         const collections = await listCollections();
-        // 그림 보관용 컬렉션(…__figures)은 검색 대상이 아니므로 목록에서 뺀다
-        const lines = collections.filter((c) => !c.name.endsWith(FIG_SUFFIX)).map(
+        // 그림 보관용(…__figures)과 해설서 교체용 대기·보관 칸(…__next·…__prev), 교체 시험용은 검색 대상이 아니므로 목록에서 뺀다
+        const lines = collections.filter((c) => !c.name.includes("__") && c.name !== "book_update_test").map(
           (c) => `- ${c.name} (저장된 청크 수: ${c.points_count})`
         );
         return {
