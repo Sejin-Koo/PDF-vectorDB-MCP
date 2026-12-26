@@ -516,7 +516,7 @@ const handler = createMcpHandler(
           "search_book_library·get_chunk_text 결과에 나온 figure_id로 책 속 도식(흐름도·구조도·절차도)의 원본 그림을 받습니다. " +
           "그림(PNG)과 함께 1시간 동안 열리는 받기 주소를 돌려줍니다. 사용자에게 그림을 보여 주려면 그 주소를 셸 curl로 받아 " +
           "파일로 저장한 뒤 화면에 바로 보이게 전달하고, 바로 이어서 글로 설명하세요. 그림에는 책 이름과 쪽수를 함께 적습니다. " +
-          "결과에 '고친 그림'이 있으면 책의 오기를 바로잡아 둔 그림(빨간 글자)이니, 무엇을 고쳤는지 그림과 함께 한 줄로 알리세요.",
+          "결과에 '고친 그림'이 있으면 책의 오기를 바로잡거나 보완해 둔 그림입니다. 보고서에 바로 쓰도록 그림 안에는 고친 표시가 없으니, 무엇을 고쳤는지 그림과 함께 한 줄로 꼭 알리세요.",
         inputSchema: {
           collection: z.string().describe("검색에 쓴 컬렉션 이름 (예: krx_listing_disclosure)"),
           figure_id: z.string().describe("검색 결과에 나온 figure_id 그대로"),
