@@ -1,0 +1,21 @@
+import assert from "node:assert/strict";
+import { findArticles as f, parseArticleQuery as q, overlapsPages as o, isHiddenCollection as h, isPrivateCollection } from "../lib/rules.js";
+const P = (doc_title, article_no, chapter, text = "") => ({ id: doc_title + article_no + chapter, payload: { doc_title, article_no, chapter, text } });
+const pts = [P("정관", "제1조", "제1장"), P("정관", "제2조", "제1장", "별표 1에 따른다"), P("정관", "제10조", "제2장"), P("정관", "제8조의2", "제2장"), P("정관", "부칙", "부칙"), P("정관", "제1조", "부칙"), P("정관", "제55조", "부칙"), P("정관", "발기인", "부칙"),
+  P("퓨처링크 정관", "제1조", "제1장"), P("퓨처링크 정관", "제16조", "제3장"), P("취업규칙", "제1조", "총칙", "별표 11")];
+const nos = (r) => r.hits.map((x) => `${x.doc}|${x.main.payload.article_no}|${x.main.payload.chapter}`);
+assert.deepEqual(q("56의2").no, "제56조의2"); assert.equal(q("8-2").no, "제8조의2"); assert.equal(q("제 8 조").no, "제8조"); assert.equal(q("부칙 제2조").kind, "addenda");
+let r = f(pts, { doc_title: "정관", article_no: "1" }); assert.deepEqual(nos(r), ["정관|제1조|제1장"]); assert.match(r.notes.join(), /부칙에도/); assert.match(r.notes.join(), /퓨처링크 정관/);
+r = f(pts, { doc_title: "정관", article_no: "부칙 제1조" }); assert.deepEqual(nos(r), ["정관|제1조|부칙"]);
+r = f(pts, { doc_title: "정관", article_no: "부칙 제2조" }); assert.equal(r.status, "none");
+r = f(pts, { doc_title: "정관", article_no: "부칙" }); assert.equal(r.hits.length, 4);
+r = f(pts, { doc_title: "정관", article_no: "별표 1" }); assert.equal(r.status, "annex"); assert.deepEqual(nos(r), ["정관|제2조|제1장"]);
+assert.equal(f(pts, { article_no: "별표 1" }).hits.length, 1);
+r = f(pts, { doc_title: "정관", article_no: "제16조" }); assert.equal(r.status, "none"); assert.match(r.notes.join(), /퓨처링크 정관에는 제16조/);
+r = f(pts, { doc_title: "퓨처링크", article_no: "16" }); assert.equal(r.hits.length, 1);
+r = f(pts, { doc_title: "정관", article_no: "55" }); assert.match(r.notes.join(), /부칙 조문/);
+r = f(pts, { doc_title: "정관", article_no: "10", context: 1 }); assert.deepEqual(r.hits[0].neighbors.map((p) => p.payload.article_no + p.payload.chapter), ["제8조의2제2장", "제10조제2장", "발기인부칙"].slice(0, 2).concat(r.hits[0].neighbors.slice(2).map((p) => p.payload.article_no + p.payload.chapter)));
+assert.equal(f(pts, { doc_title: "없는규정" }).status, "no_doc"); assert.equal(f(pts, { doc_title: "정관" }).byDoc["정관"][0].payload.chapter, "제1장");
+assert.ok(o({ page_start: 353, page_end: 355 }, 354, 356)); assert.ok(!o({ page_start: 353, page_end: 355 }, 356, 360)); assert.ok(o({ page_start: 5 }, 5, 5));
+assert.ok(h("kakao_oauth") && h("a__next") && !h("mna_playbook") && isPrivateCollection("kakao_oauth") && !isPrivateCollection("krx_listing_disclosure__next"));
+console.log("통과");

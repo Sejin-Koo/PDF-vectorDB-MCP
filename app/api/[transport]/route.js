@@ -1,6 +1,7 @@
 import { createMcpHandler } from "mcp-handler";
 import { z } from "zod";
 import { getFigure, figureLink } from "../../../lib/figures.js";
+import { findArticles, isAddenda, isHiddenCollection, isPrivateCollection, overlapsPages } from "../../../lib/rules.js";
 
 const QDRANT_URL = process.env.QDRANT_URL; // 예: https://xxxx.aws.cloud.qdrant.io:6333 (포트 없이 443도 가능)
 const QDRANT_API_KEY = process.env.QDRANT_API_KEY;
@@ -62,6 +63,7 @@ async function rerankDocuments(query, documents, topK) {
 
 /** Qdrant 컬렉션에서 벡터 검색 (신버전 Query API 사용) */
 async function qdrantQuery(collection, vector, limit) {
+  if (isPrivateCollection(collection)) throw new Error(`'${collection}'은 검색용 컬렉션이 아닙니다.`);
   const res = await fetch(
     `${QDRANT_URL}/collections/${encodeURIComponent(collection)}/points/query`,
     {
@@ -86,6 +88,7 @@ async function qdrantQuery(collection, vector, limit) {
 
 /** Qdrant scroll — 필터 조건으로 포인트를 페이지네이션 없이 모두 가져옴 */
 async function qdrantScroll(collection, filter, limit = 1000) {
+  if (isPrivateCollection(collection)) throw new Error(`'${collection}'은 검색용 컬렉션이 아닙니다.`);
   const points = [];
   let offset = null;
   for (let guard = 0; guard < 20; guard++) {
@@ -109,37 +112,6 @@ async function qdrantScroll(collection, filter, limit = 1000) {
     if (offset === null || points.length >= limit) break;
   }
   return points;
-}
-
-/**
- * 조문 번호 표기를 정규화한다.
- * "56", "제56조", "제 56 조", "56의2", "제8조의 2", "8-2" → "제56조" / "제8조의2"
- */
-function normalizeArticleNo(input) {
-  if (input === undefined || input === null) return null;
-  const s = String(input).trim();
-  if (!s) return null;
-  if (/^부\s*칙$/.test(s)) return "부칙";
-  const m = s.match(/(\d+)\s*조?\s*(?:의|-)\s*(\d+)/);
-  if (m) return `제${m[1]}조의${m[2]}`;
-  const m2 = s.match(/(\d+)/);
-  return m2 ? `제${m2[1]}조` : null;
-}
-
-/** 정규화된 조문번호에 대응하는 표기 변형(저장 시점마다 다를 수 있음) */
-function articleVariants(no) {
-  if (!no) return [];
-  const v = new Set([no]);
-  const m = no.match(/^제(\d+)조의(\d+)$/);
-  if (m) {
-    v.add(`제${m[1]}조의 ${m[2]}`);
-    v.add(`제${m[1]}조의${m[2]}`);
-    v.add(`제 ${m[1]} 조의 ${m[2]}`);
-  } else {
-    const n = no.match(/^제(\d+)조$/);
-    if (n) v.add(`제 ${n[1]} 조`);
-  }
-  return [...v];
 }
 
 /** payload에서 문서명을 꺼낸다 (사규는 doc_title, 책은 book_title) */
@@ -192,7 +164,7 @@ const handler = createMcpHandler(
       async () => {
         const collections = await listCollections();
         // 그림 보관용(…__figures)과 해설서 교체용 대기·보관 칸(…__next·…__prev), 교체 시험용은 검색 대상이 아니므로 목록에서 뺀다
-        const lines = collections.filter((c) => !c.name.includes("__") && c.name !== "book_update_test").map(
+        const lines = collections.filter((c) => !isHiddenCollection(c.name)).map(
           (c) => `- ${c.name} (저장된 청크 수: ${c.points_count})`
         );
         return {
@@ -346,7 +318,7 @@ const handler = createMcpHandler(
             .number()
             .int()
             .optional()
-            .describe("페이지 범위 시작 (page_start 대신 사용). 인접 청크까지 함께 볼 때"),
+            .describe("페이지 범위 시작 (page_start 대신 사용). 범위와 한 쪽이라도 겹치는 청크를 모두 준다"),
           page_to: z.number().int().optional().describe("페이지 범위 끝"),
           chunk_index: z
             .number()
@@ -420,12 +392,7 @@ const handler = createMcpHandler(
           (page_from !== undefined && page_from !== null) ||
           (page_to !== undefined && page_to !== null)
         ) {
-          const lo = page_from ?? Number.MIN_SAFE_INTEGER;
-          const hi = page_to ?? Number.MAX_SAFE_INTEGER;
-          picked = scoped.filter((p) => {
-            const s = p.payload?.page_start;
-            return typeof s === "number" && s >= lo && s <= hi;
-          });
+          picked = scoped.filter((p) => overlapsPages(p.payload, page_from, page_to));
         }
 
         // 위치 조건이 전혀 없으면 목차 성격의 안내를 돌려준다
@@ -434,7 +401,7 @@ const handler = createMcpHandler(
             .slice(0, 300)
             .map(
               (p) =>
-                `  p.${p.payload?.page_start}~${p.payload?.page_end}` +
+                `  ${doc_title && new Set(scoped.map((x) => payloadDocTitle(x.payload))).size === 1 ? "" : `[${payloadDocTitle(p.payload)}] `}p.${p.payload?.page_start}~${p.payload?.page_end}` +
                 ` (chunk_index ${p.payload?.chunk_index}, ${String(p.payload?.text || "").length}자` +
                 `${p.payload?.content_type ? `, ${p.payload.content_type}` : ""})`
             );
@@ -446,7 +413,7 @@ const handler = createMcpHandler(
                 text:
                   `■ ${collection} / ${title} — 청크 ${scoped.length}개\n` +
                   `page_start·page_from~page_to·chunk_index 중 하나를 지정해 다시 호출하세요.\n\n` +
-                  `${lines.join("\n")}${scoped.length > 300 ? "\n  ... (이하 생략)" : ""}`,
+                  `${lines.join("\n")}${scoped.length > 300 ? `\n  ... (이하 ${scoped.length - 300}개 생략 — doc_title로 문서를 좁히거나 page_from~page_to로 조회. 문서 목록: ${[...new Set(scoped.map((x) => payloadDocTitle(x.payload)))].join(", ")})` : ""}`,
               },
             ],
           };
@@ -552,6 +519,8 @@ const handler = createMcpHandler(
           "article_no를 생략하면 해당 문서의 조문 목차(조 번호 + 표제 전체 목록)를 반환하므로, " +
           "'이 규정에 무슨 조문이 있나' '몇 조까지 있나'를 확인할 때도 사용합니다. " +
           "번호 표기는 '제56조', '56', '8조의2', '제8조의 2' 등 어떤 형태로 넣어도 정규화됩니다. " +
+          "부칙은 '부칙'(전체)이나 '부칙 제2조'로 따로 조회하고, 별표·별지는 조문으로 저장돼 있지 않아 그 말이 나오는 조문을 알려 줍니다. " +
+          "doc_title과 이름이 똑같은 문서가 있으면 그 문서만 조회합니다(예: '정관'은 포니링크 정관 — '퓨처링크 정관'은 따로). " +
           "조문 단위로 저장된 컬렉션(ponylink_rules)에서만 동작하며, 책 컬렉션의 청크 전문은 get_chunk_text를 쓰세요.",
         inputSchema: {
           collection: z
@@ -562,7 +531,7 @@ const handler = createMcpHandler(
             .string()
             .optional()
             .describe(
-              "문서명 (예: 정관, 취업규칙, 징계규정). 부분일치로 찾습니다. 생략하면 컬렉션 전체에서 같은 조 번호를 모두 반환"
+              "문서명 (예: 정관, 취업규칙, 징계규정). 똑같은 이름이 있으면 그 문서만, 없으면 부분일치로 찾습니다. 생략하면 컬렉션 전체에서 같은 조 번호를 모두 반환"
             ),
           article_no: z
             .string()
@@ -600,99 +569,58 @@ const handler = createMcpHandler(
           };
         }
 
-        // 문서 필터 (부분일치)
-        let scoped = withArticles;
-        if (doc_title) {
-          const needle = doc_title.replace(/\s/g, "");
-          scoped = withArticles.filter((p) =>
-            String(p.payload.doc_title || "").replace(/\s/g, "").includes(needle)
+        const f = findArticles(withArticles, { doc_title, article_no, context: ctx });
+        const { hits, byDoc } = f;
+        const notes = f.notes.length ? `\n\n[안내]\n- ${f.notes.join("\n- ")}` : "";
+        const reply = (text) => ({ content: [{ type: "text", text: text + notes }] });
+        if (f.status === "no_doc") {
+          return reply(`'${doc_title}'과(와) 일치하는 문서를 찾지 못했습니다.\n\n이 컬렉션의 문서 목록:\n- ${f.docs.join("\n- ")}`);
+        }
+
+        // article_no 생략 → 조문 목차 반환(본문 다음에 부칙)
+        if (f.status === "toc") {
+          return reply(
+            Object.entries(byDoc)
+              .map(([d, ps]) => {
+                const rows = ps.filter((p) => p.payload.article_no);
+                const extra = rows.filter(isAddenda).length;
+                const lines = rows.map(
+                  (p) =>
+                    `  ${p.payload.article_no}${p.payload.article_title ? ` (${p.payload.article_title})` : ""}${
+                      p.payload.chapter ? `  [${p.payload.chapter}]` : ""
+                    }`
+                );
+                return `■ ${d} — 본문 ${rows.length - extra}개${extra ? ` · 부칙 ${extra}개` : ""}\n${lines.join("\n")}`;
+              })
+              .join("\n\n")
           );
-          if (scoped.length === 0) {
-            const docs = [...new Set(withArticles.map((p) => p.payload.doc_title))].sort();
-            return {
-              content: [
-                {
-                  type: "text",
-                  text:
-                    `'${doc_title}'과(와) 일치하는 문서를 찾지 못했습니다.\n\n` +
-                    `이 컬렉션의 문서 목록:\n- ${docs.join("\n- ")}`,
-                },
-              ],
-            };
-          }
         }
 
-        // 정렬 키: 조 번호 → 가지 번호
-        const sortKey = (p) => {
-          const a = String(p.payload.article_no || "");
-          if (a === "부칙") return [99999, 0];
-          const m = a.match(/^제(\d+)조(?:의(\d+))?$/);
-          return m ? [parseInt(m[1], 10), m[2] ? parseInt(m[2], 10) : 0] : [99998, 0];
-        };
-        const byDoc = {};
-        for (const p of scoped) {
-          const d = p.payload.doc_title || "(문서명 없음)";
-          (byDoc[d] = byDoc[d] || []).push(p);
-        }
-        for (const d of Object.keys(byDoc)) {
-          byDoc[d].sort((x, y) => {
-            const a = sortKey(x), b = sortKey(y);
-            return a[0] - b[0] || a[1] - b[1];
-          });
+        if (f.status === "annex") {
+          const where = hits.slice(0, 30).map((h) => `- ${h.doc} ${isAddenda(h.main) ? "부칙 " : ""}${h.main.payload.article_no}${h.main.payload.article_title ? `(${h.main.payload.article_title})` : ""}`);
+          return reply(
+            `별표·별지·서식은 이 컬렉션에 조문처럼 따로 저장돼 있지 않아 '${article_no}'를 번호로 조회할 수 없습니다(조문 번호로 바꿔 찾지 않음).\n\n` +
+              (hits.length
+                ? `본문에 그 말이 나오는 조문 ${hits.length}개${hits.length > 30 ? "(30개만 표시)" : ""}:\n${where.join("\n")}\n\n그 조문을 article_no로 열거나 search_book_library에서 별표 제목으로 찾으세요.`
+                : `본문에서도 그 말을 찾지 못했습니다. search_book_library에서 별표 제목이나 내용으로 찾아 보세요.`)
+          );
         }
 
-        // article_no 생략 → 조문 목차 반환
-        if (!article_no) {
-          const blocks = Object.entries(byDoc).map(([d, ps]) => {
-            const lines = ps
-              .filter((p) => p.payload.article_no)
-              .map(
-                (p) =>
-                  `  ${p.payload.article_no}${
-                    p.payload.article_title ? ` (${p.payload.article_title})` : ""
-                  }${p.payload.chapter ? `  [${p.payload.chapter}]` : ""}`
-              );
-            return `■ ${d} — 조문 ${lines.length}개\n${lines.join("\n")}`;
-          });
-          return { content: [{ type: "text", text: blocks.join("\n\n") }] };
-        }
-
-        const norm = normalizeArticleNo(article_no);
-        const variants = new Set(articleVariants(norm).map((v) => v.replace(/\s/g, "")));
-        const hits = [];
-        for (const [d, ps] of Object.entries(byDoc)) {
-          ps.forEach((p, i) => {
-            const a = String(p.payload.article_no || "").replace(/\s/g, "");
-            if (variants.has(a)) {
-              const from = Math.max(0, i - ctx);
-              const to = Math.min(ps.length - 1, i + ctx);
-              hits.push({ doc: d, main: p, neighbors: ps.slice(from, to + 1) });
-            }
-          });
-        }
-
-        if (hits.length === 0) {
+        if (f.status === "none") {
           const cand = Object.entries(byDoc)
             .map(([d, ps]) => {
-              const nos = ps.map((p) => p.payload.article_no).filter(Boolean);
-              return `- ${d}: ${nos.length}개 조문 (${nos[0] || "-"} ~ ${nos[nos.length - 1] || "-"})`;
+              const nos = ps.filter((p) => !isAddenda(p)).map((p) => p.payload.article_no).filter(Boolean);
+              return `- ${d}: 본문 ${nos.length}개 조문 (${nos[0] || "-"} ~ ${nos[nos.length - 1] || "-"})`;
             })
             .join("\n");
-          return {
-            content: [
-              {
-                type: "text",
-                text:
-                  `${doc_title ? `'${doc_title}'에서 ` : ""}${norm || article_no}을(를) 찾지 못했습니다.\n\n` +
-                  `조회 범위:\n${cand}\n\n` +
-                  `article_no를 생략하고 호출하면 조문 목차 전체를 볼 수 있습니다.`,
-              },
-            ],
-          };
+          return reply(
+            `${doc_title ? `'${doc_title}'에서 ` : ""}${f.q.label}을(를) 찾지 못했습니다.\n\n조회 범위:\n${cand}\n\n` +
+              `article_no를 생략하고 호출하면 조문 목차 전체를 볼 수 있습니다.`
+          );
         }
 
         const out = hits.map((h) => {
-          const head = `■ ${h.doc} ${h.main.payload.article_no}${
+          const head = `■ ${h.doc} ${isAddenda(h.main) && h.main.payload.article_no !== "부칙" ? "부칙 " : ""}${h.main.payload.article_no}${
             h.main.payload.article_title ? `(${h.main.payload.article_title})` : ""
           }`;
           const meta = [
@@ -713,7 +641,7 @@ const handler = createMcpHandler(
           content: [
             {
               type: "text",
-              text: `조문 조회 결과 ${hits.length}건 (컬렉션: ${coll})\n\n${out.join("\n\n────────\n\n")}`,
+              text: `조문 조회 결과 ${hits.length}건 (컬렉션: ${coll})${notes}\n\n${out.join("\n\n────────\n\n")}`,
             },
           ],
         };
